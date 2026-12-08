@@ -34,9 +34,14 @@ export function parForTable(table,difficulty='normal'){
  return Math.max(2,Math.min(6,2+obstacleCost+zoneCost+difficultyCost+(table.tableStyle==='snooker'?1:0)));
 }
 export function golfTerm(strokes,par){const d=strokes-par;return d<=-2?'EAGLE':d===-1?'BIRDIE':d===0?'PAR':d===1?'BOGEY':`+${d}`}
-export function competitivePoints({strokes,par,streak=0,cushions=0,accuracy=0}){
+export function echoResonanceMultiplier(echoRailHits=0){
+ const hits=Math.max(0,Number(echoRailHits)||0);
+ return hits>0?Math.min(4,1+hits*.5):1;
+}
+export function competitivePoints({strokes,par,streak=0,cushions=0,accuracy=0,echoRailHits=0}){
  const underPar=(par-strokes)*140,clean=Math.round(Math.max(0,accuracy)*120),chain=Math.min(400,streak*55);
- return Math.max(100,500+underPar+clean+chain+cushions*20);
+ const base=Math.max(100,500+underPar+clean+chain+cushions*20);
+ return Math.round(base*echoResonanceMultiplier(echoRailHits));
 }
 export function trickPoints(attempts){return Math.max(100,1200-(attempts-1)*140)}
 export function freshPowerInventory(){return Object.fromEntries(Object.keys(POWERS).map(key=>[key,1]))}

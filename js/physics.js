@@ -17,6 +17,20 @@ export const PHYSICS_PROFILE=Object.freeze({
  traditional:Object.freeze({drag:.34,rollingResistance:15,cushionRestitution:.94,cushionTangentRetention:.985})
 });
 
+export const ECHO_RAIL_TYPES=Object.freeze({
+ mirror:Object.freeze({kind:'mirror',label:'ESPELHO',restitution:.9,speedMultiplier:1,tangentKick:0,color:'#5cf3dc',glow:'#5cf3dc'}),
+ boost:Object.freeze({kind:'boost',label:'IMPULSO',restitution:.94,speedMultiplier:1.22,tangentKick:0,color:'#ffca68',glow:'#ffca68'}),
+ brake:Object.freeze({kind:'brake',label:'TRAVÃO',restitution:.45,speedMultiplier:.55,tangentKick:0,color:'#ff6d9e',glow:'#ff6d9e'}),
+ curve:Object.freeze({kind:'curve',label:'CURVA',restitution:.9,speedMultiplier:1,tangentKick:.28,color:'#b794ff',glow:'#b794ff'})
+});
+
+export function classifyEchoRailKind(contact={x:0,y:0}){
+ const ax=Math.abs(contact?.x||0),ay=Math.abs(contact?.y||0);
+ if(Math.max(ax,ay)<=.35)return 'mirror';
+ if(ay>=ax)return (contact?.y||0)<-.35?'boost':'brake';
+ return 'curve';
+}
+
 const pairKey=(a,b)=>a.id<b.id?`${a.id}:${b.id}`:`${b.id}:${a.id}`;
 const stableSign=id=>(Number(id)&1)?-1:1;
 
@@ -29,8 +43,9 @@ export class Physics{
   this.contacts=new Set();this.contactOrder=[];this.cushions=0;this.active=false;
   this.distanceTravelled=0;this.pocketed=[];this.shotPower=0;this.modifiers={};this.firstCollision=null;
   this.cueCushionsBeforeContact=0;this.objectCushions=0;this.objectContacts=0;
+  this.echoRailHits=0;this.echoRailKindsHit=[];
   this.ballContactEpisodes=new Set();this.wallContactEpisodes=new Set();this.colliderContactEpisodes=new Set();
-  this.objectContactPairs=new Set();
+  this.objectContactPairs=new Set();this.boostedRailEpisodes=new Set();
   this.sliceTravel=new Map();this.sliceCorrection=new Map();
   this.collisionEvents=[];this.stepIndex=0;
   this.diagnostics={maxInternalSubsteps:0,maxCollisionEventsPerStep:0,collisionChecks:0,substepLimitHits:0};
@@ -42,8 +57,9 @@ export class Physics{
   b.spinX=clamp(contact.x,-1,1);b.spinY=clamp(-contact.y,-1,1);
   this.time=0;this.path=[{x:b.x,y:b.y}];this.contacts.clear();this.contactOrder=[];
   this.cushions=0;this.cueCushionsBeforeContact=0;this.objectCushions=0;this.objectContacts=0;
+  this.echoRailHits=0;this.echoRailKindsHit=[];
   this.distanceTravelled=0;this.pocketed=[];this.shotPower=powerRatio;this.modifiers=modifiers;this.firstCollision=null;this.active=true;
-  this.ballContactEpisodes.clear();this.wallContactEpisodes.clear();this.colliderContactEpisodes.clear();this.objectContactPairs.clear();this.collisionEvents=[];this.stepIndex=0;
+  this.ballContactEpisodes.clear();this.wallContactEpisodes.clear();this.colliderContactEpisodes.clear();this.objectContactPairs.clear();this.boostedRailEpisodes.clear();this.collisionEvents=[];this.stepIndex=0;
   this.diagnostics={maxInternalSubsteps:0,maxCollisionEventsPerStep:0,collisionChecks:0,substepLimitHits:0};
  }
 
@@ -106,7 +122,12 @@ export class Physics{
 
  addCorrection(ball,distance){this.sliceCorrection.set(ball,(this.sliceCorrection.get(ball)||0)+Math.max(0,distance))}
 
- recordCollision(type,payload){if(this.options.diagnostics)this.collisionEvents.push({type,time:this.time,step:this.stepIndex,...payload})}
+ recordCollision(type,payload){
+  if(!this.options.diagnostics&&typeof this.options.onCollision!=='function')return;
+  const event={type,time:this.time,step:this.stepIndex,...payload};
+  if(this.options.diagnostics)this.collisionEvents.push(event);
+  if(typeof this.options.onCollision==='function')this.options.onCollision(event);
+ }
 
  pocketPull(b,dt){
   const targets=[...(this.table.pocketModel==='physical'?[]:this.table.pockets||[]),...(this.table.hole&&!this.table.hole.disabled?[this.table.hole]:[])];
@@ -127,6 +148,7 @@ export class Physics{
   }
   const targets=[...(this.table.pocketModel==='physical'?[]:this.table.pockets||[]),...(this.table.hole&&!this.table.hole.disabled?[this.table.hole]:[])];
   const h=targets.find(x=>Math.hypot(b.x-x.x,b.y-x.y)<x.r*.86);if(!h)return;
+  this.recordCollision('PORTAL_CAPTURE',{substep,ballId:b.id,position:{x:h.x,y:h.y},speedBefore:len(b.vx,b.vy)});
   b.x=h.x;b.y=h.y;b.vx=0;b.vy=0;b.pocketed=true;this.pocketed.push(b.id);
  }
 
@@ -207,27 +229,48 @@ export class Physics{
    d=0;
   }else{nx=dx/d;ny=dy/d}
   const penetration=min-d,before=len(b.vx,b.vy);b.x=p.x+nx*min;b.y=p.y+ny*min;this.addCorrection(b,penetration);
+  const episode=cushion?`${rail.contactId}:${b.id}`:`rail:${index}:${b.id}`,isNew=!this.colliderContactEpisodes.has(episode)&&!seen.has(episode);seen.add(episode);
+  const spec=cushion?null:(ECHO_RAIL_TYPES[rail.kind]||ECHO_RAIL_TYPES.mirror);
   const dot=b.vx*nx+b.vy*ny;if(dot<0){
-   const restitution=cushion?profile.cushionRestitution:.9;b.vx-=dot*(1+restitution)*nx;b.vy-=dot*(1+restitution)*ny;
+   const restitution=cushion?profile.cushionRestitution:spec.restitution;b.vx-=dot*(1+restitution)*nx;b.vy-=dot*(1+restitution)*ny;
    if(cushion){
     const tx=-ny,ty=nx,tangent=b.vx*tx+b.vy*ty,delta=tangent*(profile.cushionTangentRetention-1)+b.spinX*Math.abs(dot)*.16;
     b.vx+=tx*delta;b.vy+=ty*delta;b.spinX*=-.72;
     const speed=len(b.vx,b.vy);if(speed>before){b.vx*=before/speed;b.vy*=before/speed}
+   }else if(spec.kind==='boost'){
+    if(!this.boostedRailEpisodes.has(episode)&&before>NUMERIC_EPSILON){
+     const cap=this.modifiers.maxRailSpeed||(b.r*2*PHYSICS_PROFILE.maxSafeStepRatio/STEP);
+     const cur=len(b.vx,b.vy);
+     if(cur>NUMERIC_EPSILON&&before<cap){
+      const targetSpeed=Math.min(cur*spec.speedMultiplier,cap);
+      if(targetSpeed>cur){const scale=targetSpeed/cur;b.vx*=scale;b.vy*=scale}
+     }
+     this.boostedRailEpisodes.add(episode);
+    }
+   }else if(spec.kind==='brake'){
+    const tx=-ny,ty=nx,tangent=b.vx*tx+b.vy*ty;
+    b.vx+=tx*tangent*(spec.speedMultiplier-1);b.vy+=ty*tangent*(spec.speedMultiplier-1);
+    const speed=len(b.vx,b.vy);if(speed>before&&speed>NUMERIC_EPSILON){b.vx*=before/speed;b.vy*=before/speed}
+   }else if(spec.kind==='curve'){
+    const tx=-ny,ty=nx,kick=Math.abs(dot)*spec.tangentKick*(rail.spinSign||1);
+    b.vx+=tx*kick;b.vy+=ty*kick;
+    const speed=len(b.vx,b.vy);if(speed>before&&speed>NUMERIC_EPSILON){b.vx*=before/speed;b.vy*=before/speed}
    }
   }
-  const episode=cushion?`${rail.contactId}:${b.id}`:`rail:${index}:${b.id}`,isNew=!this.colliderContactEpisodes.has(episode)&&!seen.has(episode);seen.add(episode);
   if(isNew&&cushion){if(b.id===0){this.cushions++;if(this.firstCollision===null)this.cueCushionsBeforeContact++}else this.objectCushions++}
-  if(isNew)this.recordCollision(cushion?'CUSHION':'ECHO_RAIL',{substep,ballId:b.id,colliderId:index,...(cushion?{part:rail.part,pocketId:rail.pocketId}:{}),normal:{x:nx,y:ny},relativeNormalSpeed:dot,penetration,speedBefore:before,speedAfter:len(b.vx,b.vy)});
+  if(isNew&&!cushion){this.echoRailHits++;this.echoRailKindsHit.push(spec.kind)}
+  if(isNew)this.recordCollision(cushion?'CUSHION':'ECHO_RAIL',{substep,ballId:b.id,colliderId:index,...(cushion?{part:rail.part,pocketId:rail.pocketId}:{railKind:spec.kind,position:{x:p.x,y:p.y}}),normal:{x:nx,y:ny},relativeNormalSpeed:dot,penetration,speedBefore:before,speedAfter:len(b.vx,b.vy)});
   return true;
  }
 }
 
-export function echoFromPath(path){
+export function echoFromPath(path,contact={x:0,y:0}){
  if(path.length<5)return null;let best=null,bestD=0;
+ const kind=classifyEchoRailKind(contact),spinSign=Math.abs(contact?.x||0)>.35?(Math.sign(contact.x)||1):0;
  for(let i=0;i<path.length-3;i++){
   const j=Math.min(path.length-1,i+Math.max(3,Math.floor(path.length*.35)));
   const d=Math.hypot(path[j].x-path[i].x,path[j].y-path[i].y);
-  if(d>bestD){bestD=d;best={a:{...path[i]},b:{...path[j]},life:3}}
+  if(d>bestD){bestD=d;best={a:{...path[i]},b:{...path[j]},life:3,kind,spinSign}}
  }
  return bestD>80?best:null;
 }

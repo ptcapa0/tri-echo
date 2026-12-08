@@ -11,7 +11,9 @@ export function deriveShotResult(physics){
   carom:contacts.length>=2,
   firstCollision:physics.firstCollision??null,
   contacts,
-  cushions:physics.cushions||0
+  cushions:physics.cushions||0,
+  echoRailHits:physics.echoRailHits||0,
+  echoRailKindsHit:[...(physics.echoRailKindsHit||[])]
  };
 }
 
